@@ -1,0 +1,7 @@
+node_modules/
+phoenix-*/
+.phx-stage-*/
+*.exe
+*.distro
+*.tar
+*.zip
