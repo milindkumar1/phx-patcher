@@ -1,5 +1,8 @@
 # phx-patcher
-## Usage
+
+Downloads the official Windows x64 Discord Phoenix build and applies the access-gate and Experiments patches.
+
+Requires [Node.js 22 or newer](https://nodejs.org/).
 
 ```powershell
 git clone https://github.com/milindkumar1/phx-patcher.git
@@ -7,20 +10,7 @@ cd phx-patcher
 node phx.mjs download
 ```
 
-This creates a new `phoenix-<version>` directory
+When it finishes, run the command printed by the patcher.
 
-To inspect the executable or check whether the optional Experiments patch matches your build:
-
-```powershell
-node phx.mjs inspect ".\phoenix-<version>\DiscordDevelopment.exe"
-node phx.mjs experiments ".\phoenix-<version>\DiscordDevelopment.exe"
-```
-
-The second command is a dry run. If it reports a unique entry, make a separate copy:
-
-```powershell
-node phx.mjs experiments ".\phoenix-<version>\DiscordDevelopment.exe" --apply ".\phoenix-<version>\DiscordExperiments.exe"
-```
-
-Replace the placeholder version with the folder name printed by the downloader. If the executable is named `Discord.exe`, use that name instead. The output executable may not launch if that build requires its original executable name or digital signature; the original stays intact.
+The generated client has a modified digital signature. Discord updates can change the native layout; unsupported builds stop without producing a client. This does not grant Nitro or other server-side entitlements.
 

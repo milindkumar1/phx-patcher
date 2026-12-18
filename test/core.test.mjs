@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { parseManifest, safeRelative, extractTar, patchFile } from '../phx.mjs';
 import { readPE, findText } from '../pe.mjs';
 import { planExperiments } from '../experiments.mjs';
+import { planAccessGate } from '../gate.mjs';
 
 const full = {host_version:[2,0,123], package_size:123, package_sha256:'a'.repeat(64),
   url:'https://development.dl2.discordapp.net/distro/phoenix/development/win/x64/2.0.123/full.distro'};
@@ -61,6 +62,25 @@ function fixture() {
   b[data(0x2500)]=1;
   return b;
 }
+
+function gateFixture() {
+  const b = fixture();
+  const code = rva => 0x400 + rva - 0x1000;
+  const data = rva => 0xc00 + rva - 0x2000;
+  const experiment = '2026-12-phoenix-app-access-desktop';
+  b.writeUInt32LE(36, 0x98 + 140);
+  const entry = 0x1200 + 24;
+  b.writeUInt32LE(0x1300, entry);
+  b.writeUInt32LE(0x1340, entry + 4);
+  b.writeUInt32LE(0x2500, entry + 8);
+  b.write(experiment, data(0x2200));
+  b.writeBigUInt64LE(0x140000000n + 0x2200n, data(0x2300));
+  b.writeBigUInt64LE(BigInt(experiment.length), data(0x2300) + 8);
+  Buffer.from([0x55, 0x48, 0x89, 0xe5]).copy(b, code(0x1300));
+  Buffer.from([0x48, 0x8d, 0x0d]).copy(b, code(0x1310));
+  b.writeInt32LE(0x2300 - 0x1310 - 7, code(0x1310) + 3);
+  return b;
+}
 test('parse synthetic PE and find label', () => {
   const pe=readPE(fixture());
   assert.deepEqual(findText(pe,'DESKTOP_EXPERIMENTS'),[0x2000]);
@@ -81,17 +101,30 @@ test('unsupported layouts fail closed', () => {
   const b=fixture(); b.fill(0,0xc00,0xc20);
   assert.throws(()=>planExperiments(b),/labels missing/);
 });
-test('dry run and explicit new output preserve original', async () => {
-  const root=await mkdtemp(join(tmpdir(),'phx-test-'));
+test('plan changes the Phoenix access evaluator to return true', () => {
+  const b = gateFixture(), original = Buffer.from(b);
+  const patches = planAccessGate(b);
+  assert.equal(patches.length, 1);
+  assert.equal(patches[0].offset, 0x700);
+  assert.deepEqual(patches[0].replacement, Buffer.from([0xb0, 1, 0xc3]));
+  assert.deepEqual(b, original);
+});
+test('gate planner fails closed without an access experiment', () => {
+  assert.throws(() => planAccessGate(fixture()), /experiments were not found/);
+});
+test('combined patch applies gate and Experiments changes', async () => {
+  const root=await mkdtemp(join(tmpdir(),'phx-combined-test-'));
   try {
-    const input=join(root,'in.exe'), output=join(root,'out.exe'), original=fixture();
+    const input=join(root,'in.exe'), output=join(root,'out.exe'), original=gateFixture();
     await writeFile(input,original);
-    const p=await patchFile(input,output,false);
+    const patches=await patchFile(input,output,false);
     await assert.rejects(readFile(output),{code:'ENOENT'});
     await patchFile(input,output,true);
+    assert.equal(patches.length,2);
     assert.deepEqual(await readFile(input),original);
     const result=await readFile(output);
-    assert.deepEqual(result.subarray(p.offset,p.offset+4),p.replacement);
+    for (const patch of patches)
+      assert.deepEqual(result.subarray(patch.offset,patch.offset+patch.replacement.length),patch.replacement);
     await assert.rejects(patchFile(input,output,true),{code:'EEXIST'});
   } finally { await rm(root,{recursive:true,force:true}); }
 });

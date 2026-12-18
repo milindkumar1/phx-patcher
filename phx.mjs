@@ -1,14 +1,14 @@
 #!/usr/bin/env node
 import { createHash } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
-import { mkdir, mkdtemp, open, readFile, rm, stat, writeFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { mkdir, mkdtemp, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { basename, dirname, join, resolve } from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createBrotliDecompress } from 'node:zlib';
 import { pathToFileURL } from 'node:url';
-import { readPE, findText } from './pe.mjs';
 import { planExperiments } from './experiments.mjs';
+import { planAccessGate } from './gate.mjs';
 
 const manifestUrl = 'https://updates.discord.com/distributions/phoenix/manifests/latest?platform=win&arch=x64&channel=development';
 const sha = data => createHash('sha256').update(data).digest('hex');
@@ -133,54 +133,63 @@ async function install(output) {
     await downloadPackage(pkg, archive);
     console.log('SHA-256 verified: ' + pkg.hash);
     await pipeline(createReadStream(archive), createBrotliDecompress(), createWriteStream(tar, {flags:'wx'}));
-    await mkdir(dest); // fail if the output already exists
-    try {
-      await extractTar(tar, dest);
-    } catch (e) {
-      throw new Error('Extraction failed; do not launch files in ' + dest + ': ' + e.message);
-    }
-    console.log('Extracted official, unmodified client to ' + dest);
+    const app = join(temp, 'app');
+    await mkdir(app);
+    await extractTar(tar, app);
+    const executable = await findExecutable(app);
+    const original = await readFile(executable);
+    const patches = planPatches(original);
+    const patched = Buffer.from(original);
+    for (const patch of patches) patch.replacement.copy(patched, patch.offset);
+    await writeFile(executable, patched);
+    await rename(app, dest);
+    const installedExecutable = join(dest, basename(executable));
+    console.log('Patched client created at ' + dest);
+    console.log('\nRun it with:\n& "' + installedExecutable + '"');
   } finally { await rm(temp, {recursive:true, force:true}); }
+}
+
+async function findExecutable(dest) {
+  for (const name of ['DiscordDevelopment.exe', 'Discord.exe']) {
+    const path = join(dest, name);
+    try { await stat(path); return path; } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  }
+  throw new Error('Discord executable missing after extraction');
+}
+
+function planPatches(file) {
+  return [...planAccessGate(file), planExperiments(file)];
 }
 
 export async function patchFile(input, output, apply = false) {
   const file = await readFile(input);
-  const patch = planExperiments(file);
+  const patches = planPatches(file);
   console.log('Input SHA-256: ' + sha(file));
-  console.log('Offset 0x' + patch.offset.toString(16) + ': ' + patch.before.toString('hex') + ' -> ' + patch.replacement.toString('hex'));
-  if (!apply) { console.log('Dry run: no file written.'); return patch; }
+  for (const patch of patches)
+    console.log('Offset 0x' + patch.offset.toString(16) + ': ' + patch.before.toString('hex') + ' -> ' + patch.replacement.toString('hex'));
+  if (!apply) { console.log('Dry run: no file written.'); return patches; }
   if (!output || resolve(input) === resolve(output)) throw new Error('Specify a separate new output executable.');
   const after = Buffer.from(file);
-  patch.replacement.copy(after, patch.offset);
+  for (const patch of patches) patch.replacement.copy(after, patch.offset);
   await writeFile(output, after, {flag:'wx'});
   console.log('Output SHA-256: ' + sha(after));
-  console.log('Modified code signature is no longer valid. Original executable preserved.');
-  return patch;
+  console.log('Original executable preserved. The output signature is invalid.');
+  return patches;
 }
 
 function help() {
-  console.log(`phx-patcher | Node.js 24+
+  console.log(`phx-patcher | Windows x64 | Node.js 22+
   node phx.mjs download [new-output-directory]
-  node phx.mjs inspect <exe>
-  node phx.mjs experiments <exe>                        # dry run
-  node phx.mjs experiments <exe> --apply <new-exe>      # explicit separate copy
+  node phx.mjs patch <exe>                              # dry run
+  node phx.mjs patch <exe> --apply <new-exe>
 
-For authorized Phoenix users. Does not modify account access checks or Nitro entitlements.`);
+Download creates a ready-to-run patched client. Patch always preserves the input file.`);
 }
 async function main(args) {
   const [command, input, flag, output] = args;
   if (!command || command === '--help') { help(); return; }
   if (command === 'download' && args.length <= 2) return install(input);
-  if (command === 'inspect' && args.length === 2) {
-    const bytes = await readFile(input);
-    const pe = readPE(bytes);
-    console.log('SHA-256: ' + sha(bytes));
-    console.table(pe.sections);
-    for (const label of ['DESKTOP_EXPERIMENTS','Build Overrides','Developer Options'])
-      console.log(label + ': ' + findText(pe, label).length + ' matches');
-    return;
-  }
-  if (command === 'experiments' && (args.length === 2 || (args.length === 4 && flag === '--apply')))
+  if (command === 'patch' && (args.length === 2 || (args.length === 4 && flag === '--apply')))
     return patchFile(input, output, flag === '--apply');
   throw new Error('Invalid arguments; use --help');
 }
