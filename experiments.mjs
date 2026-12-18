@@ -1,5 +1,5 @@
 // Locate the desktop Settings jump table and change only its Experiments entry.
-// Does not change account, subscription, or Phoenix access checks.
+
 import { readPE, findText, references } from './pe.mjs';
 const names = ['DESKTOP_EXPERIMENTS', 'Build Overrides', 'Developer Options'];
 const maxPanels = 256;
